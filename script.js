@@ -1,46 +1,26 @@
-    Actions
-    Projects
-    Wiki
-    Security and quality
-    Insights
-    Settings
-
-Files
-tT
-
-    index.html
-    script.js
-    style.css
-
-    PulseChat-App
-
-/script.js
-laghmanij3-jpg
-laghmanij3-jpg
-Add files via upload
-9f4f4e1
- · 
-17 minutes ago
-
-1696 lines (1305 loc) · 35.8 KB
 
 "use strict";
 
 /* =========================================
    PULSECHAT — MAIN APPLICATION
-   Supabase Auth + Cloud Messages + Realtime
-   PeerJS + Media Sharing + Calls + Profile
+   Supabase Auth + Realtime
+   PeerJS + Messaging + Media + Calls
 ========================================= */
 
-// 1. SUPABASE CONFIGURATION
+// 1. CONFIGURATION
 const SUPABASE_URL = "https://rtcgsqsitvuvtuybrmpr.supabase.co";
 const SUPABASE_KEY = "sb_publishable__9VPhBJDuGhOEfK4yeJpfg_2lJxtXSM";
+
+const MAX_FILE_SIZE = 1024 * 1024;
+const STORAGE_CONTACTS = "pulsechat_contacts_v1";
+const STORAGE_STATUS = "pulsechat_status_v1";
 
 let db = null;
 let currentUser = null;
 let currentContact = null;
 let peer = null;
 let activeCall = null;
+let incomingCall = null;
 let localStream = null;
 let mediaRecorder = null;
 let voiceChunks = [];
@@ -50,14 +30,10 @@ let currentTheme = localStorage.getItem("pulse_theme") || "light";
 let contacts = [];
 let realtimeChannel = null;
 let toastTimer = null;
+let callTimeout = null;
 let activatedUserId = null;
 
 const $ = id => document.getElementById(id);
-
-const STORAGE_CONTACTS = "pulsechat_contacts_v1";
-const STORAGE_STATUS = "pulsechat_status_v1";
-
-const MAX_FILE_SIZE = 1024 * 1024;
 
 // 2. INITIALIZATION
 document.addEventListener("DOMContentLoaded", async () => {
@@ -66,21 +42,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       throw new Error("Supabase library not loaded.");
     }
 
-    db = window.supabase.createClient(
-      SUPABASE_URL,
-      SUPABASE_KEY
-    );
+    db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
     loadLocalContacts();
     applyTheme();
     setLanguage("en");
-
     setupAuthForm();
     setupGoogleLogin();
     setupEnterToSend();
 
     const { data, error } = await db.auth.getSession();
-
     if (error) throw error;
 
     if (data.session?.user) {
@@ -98,7 +69,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         activatedUserId = null;
         currentUser = null;
         currentContact = null;
-
+        endActiveCall();
         stopRealtime();
         destroyPeer();
         showScreen("authScreen");
@@ -106,7 +77,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
 
   } catch (error) {
-    console.error("Initialization error:", error);
+    console.error("Initialization:", error);
     showToast(error.message || "Application initialization failed.");
   }
 });
@@ -115,26 +86,15 @@ document.addEventListener("DOMContentLoaded", async () => {
 function showScreen(screenId) {
   ["authScreen", "mainApp", "adminPanel"].forEach(id => {
     const element = $(id);
-
-    if (element) {
-      element.classList.toggle("hidden", id !== screenId);
-    }
+    if (element) element.classList.toggle("hidden", id !== screenId);
   });
 }
 
-// 4. AUTH FORM
+// 4. AUTHENTICATION
 function setupAuthForm() {
-  const form = $("authForm");
-  if (!form) return;
-
-  form.addEventListener("submit", async event => {
+  $("authForm")?.addEventListener("submit", event => {
     event.preventDefault();
-
-    if (isRegisterMode) {
-      await registerUser();
-    } else {
-      await loginUser();
-    }
+    isRegisterMode ? registerUser() : loginUser();
   });
 
   $("authModeBtn")?.addEventListener("click", toggleAuthMode);
@@ -143,7 +103,6 @@ function setupAuthForm() {
 function setAuthMessage(message, error = false) {
   const element = $("authMessage");
   if (!element) return;
-
   element.textContent = message;
   element.style.color = error ? "#dc2626" : "#00a884";
 }
@@ -153,106 +112,11 @@ function setAuthLoading(loading) {
   if (!button) return;
 
   button.disabled = loading;
-
   button.textContent = loading
     ? "Please wait..."
-    : isRegisterMode
-      ? "Create Account"
-      : "Sign In";
+    : isRegisterMode ? "Create Account" : "Sign In";
 }
 
-// 5. REGISTER
-async function registerUser() {
-  if (!db) return;
-
-  const name = $("loginName")?.value.trim();
-  const username = $("loginHandle")?.value.trim().replace(/^@/, "");
-  const email = $("loginEmail")?.value.trim();
-  const password = $("loginPassword")?.value;
-
-  if (!name || !username || !email || !password) {
-    setAuthMessage("Please complete all fields.", true);
-    return;
-  }
-
-  if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
-    setAuthMessage(
-      "Username must contain 3-24 letters, numbers or underscores.",
-      true
-    );
-    return;
-  }
-
-  if (password.length < 6) {
-    setAuthMessage("Password must be at least 6 characters.", true);
-    return;
-  }
-
-  setAuthLoading(true);
-  setAuthMessage("");
-
-  try {
-    const { data, error } = await db.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          display_name: name,
-          username
-        }
-      }
-    });
-
-    if (error) throw error;
-
-    if (data.session && data.user) {
-      await activateUser(data.user);
-    } else {
-      setAuthMessage(
-        "Account created. Please confirm your email, then sign in."
-      );
-    }
-
-  } catch (error) {
-    setAuthMessage(error.message, true);
-  } finally {
-    setAuthLoading(false);
-  }
-}
-
-// 6. LOGIN
-async function loginUser() {
-  if (!db) return;
-
-  const email = $("loginEmail")?.value.trim();
-  const password = $("loginPassword")?.value;
-
-  if (!email || !password) {
-    setAuthMessage("Enter your email and password.", true);
-    return;
-  }
-
-  setAuthLoading(true);
-  setAuthMessage("");
-
-  try {
-    const { data, error } = await db.auth.signInWithPassword({
-      email,
-      password
-    });
-
-    if (error) throw error;
-
-    await activateUser(data.user);
-
-  } catch (error) {
-    setAuthMessage(error.message, true);
-  } finally {
-    setAuthLoading(false);
-  }
-}
-
-// 7. AUTH MODE
 function toggleAuthMode() {
   isRegisterMode = !isRegisterMode;
 
@@ -275,7 +139,83 @@ function toggleAuthMode() {
   setAuthMessage("");
 }
 
-// 8. GOOGLE LOGIN
+async function registerUser() {
+  if (!db) return;
+
+  const name = $("loginName")?.value.trim();
+  const username = $("loginHandle")?.value.trim().replace(/^@/, "");
+  const email = $("loginEmail")?.value.trim();
+  const password = $("loginPassword")?.value;
+
+  if (!name || !username || !email || !password) {
+    setAuthMessage("Please complete all fields.", true);
+    return;
+  }
+
+  if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
+    setAuthMessage("Username must contain 3-24 letters, numbers or underscores.", true);
+    return;
+  }
+
+  if (password.length < 6) {
+    setAuthMessage("Password must be at least 6 characters.", true);
+    return;
+  }
+
+  setAuthLoading(true);
+  setAuthMessage("");
+
+  try {
+    const { data, error } = await db.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { display_name: name, username }
+      }
+    });
+
+    if (error) throw error;
+
+    if (data.session && data.user) {
+      await activateUser(data.user);
+    } else {
+      setAuthMessage("Account created. Confirm your email, then sign in.");
+    }
+  } catch (error) {
+    setAuthMessage(error.message, true);
+  } finally {
+    setAuthLoading(false);
+  }
+}
+
+async function loginUser() {
+  if (!db) return;
+
+  const email = $("loginEmail")?.value.trim();
+  const password = $("loginPassword")?.value;
+
+  if (!email || !password) {
+    setAuthMessage("Enter your email and password.", true);
+    return;
+  }
+
+  setAuthLoading(true);
+  setAuthMessage("");
+
+  try {
+    const { data, error } = await db.auth.signInWithPassword({
+      email, password
+    });
+
+    if (error) throw error;
+    await activateUser(data.user);
+  } catch (error) {
+    setAuthMessage(error.message, true);
+  } finally {
+    setAuthLoading(false);
+  }
+}
+
 function setupGoogleLogin() {
   $("googleLoginBtn")?.addEventListener("click", signInWithGoogle);
 }
@@ -292,63 +232,39 @@ async function signInWithGoogle() {
     });
 
     if (error) throw error;
-
   } catch (error) {
     showToast(error.message);
   }
 }
 
-// 9. ACTIVATE USER
+// 5. USER ACTIVATION
 async function activateUser(user) {
   if (!user || !db) return;
-
   if (activatedUserId === user.id) return;
 
   activatedUserId = user.id;
   currentUser = user;
 
   const metadata = user.user_metadata || {};
-
-  const name =
-    metadata.display_name ||
+  const name = metadata.display_name ||
     metadata.full_name ||
     user.email?.split("@")[0] ||
     "PulseChat User";
 
-  if ($("myDisplayName")) {
-    $("myDisplayName").textContent = name;
-  }
-
-  if ($("myAvatar")) {
-    $("myAvatar").textContent = name.charAt(0).toUpperCase();
-  }
-
-  if ($("profileDisplayName")) {
-    $("profileDisplayName").value = name;
-  }
-
-  if ($("profileUsername")) {
-    $("profileUsername").value = metadata.username || "";
-  }
-
-  if ($("profileUserId")) {
-    $("profileUserId").textContent = "User ID: " + user.id;
-  }
+  if ($("myDisplayName")) $("myDisplayName").textContent = name;
+  if ($("myAvatar")) $("myAvatar").textContent = name.charAt(0).toUpperCase();
+  if ($("profileDisplayName")) $("profileDisplayName").value = name;
+  if ($("profileUsername")) $("profileUsername").value = metadata.username || "";
+  if ($("profileUserId")) $("profileUserId").textContent = "User ID: " + user.id;
+  if ($("networkBadge")) $("networkBadge").textContent = "Connecting...";
 
   showScreen("mainApp");
-
   renderContacts();
   renderStatuses();
-
   startPeer();
   subscribeMessages();
-
-  if ($("networkBadge")) {
-    $("networkBadge").textContent = "Online";
-  }
 }
 
-// 10. LOGOUT
 async function logoutUser() {
   if (!db) return;
 
@@ -358,15 +274,12 @@ async function logoutUser() {
     destroyPeer();
 
     const { error } = await db.auth.signOut();
-
     if (error) throw error;
 
     currentUser = null;
     currentContact = null;
     activatedUserId = null;
-
     showScreen("authScreen");
-
   } catch (error) {
     showToast(error.message);
   }
@@ -374,30 +287,28 @@ async function logoutUser() {
 
 function destroyPeer() {
   if (peer) {
-    peer.destroy();
+    try { peer.destroy(); } catch (error) {
+      console.warn(error);
+    }
     peer = null;
   }
 }
 
-// 11. PROFILE
+// 6. PROFILE
 function openProfilePanel() {
   if (!currentUser) return;
 
   const metadata = currentUser.user_metadata || {};
 
   if ($("profileDisplayName")) {
-    $("profileDisplayName").value =
-      metadata.display_name || metadata.full_name || "";
+    $("profileDisplayName").value = metadata.display_name || metadata.full_name || "";
   }
 
   if ($("profileUsername")) {
     $("profileUsername").value = metadata.username || "";
   }
 
-  if ($("profileBio")) {
-    $("profileBio").value = metadata.bio || "";
-  }
-
+  if ($("profileBio")) $("profileBio").value = metadata.bio || "";
   openModal("profilePanel");
 }
 
@@ -422,58 +333,39 @@ async function saveProfile() {
     });
 
     if (error) throw error;
-
     currentUser = data.user;
 
-    if ($("myDisplayName")) {
-      $("myDisplayName").textContent = name;
-    }
-
-    if ($("myAvatar")) {
-      $("myAvatar").textContent = name.charAt(0).toUpperCase();
-    }
+    if ($("myDisplayName")) $("myDisplayName").textContent = name;
+    if ($("myAvatar")) $("myAvatar").textContent = name.charAt(0).toUpperCase();
 
     closeModal("profilePanel");
     showToast("Profile updated.");
-
   } catch (error) {
     showToast(error.message);
   }
 }
 
-// 12. LOCAL CONTACTS
+// 7. CONTACTS
 function loadLocalContacts() {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(STORAGE_CONTACTS) || "[]"
-    );
-
+    const saved = JSON.parse(localStorage.getItem(STORAGE_CONTACTS) || "[]");
     contacts = Array.isArray(saved) ? saved : [];
-
   } catch {
     contacts = [];
   }
 }
 
 function saveLocalContacts() {
-  localStorage.setItem(
-    STORAGE_CONTACTS,
-    JSON.stringify(contacts)
-  );
+  localStorage.setItem(STORAGE_CONTACTS, JSON.stringify(contacts));
 }
 
 function addContact(contact) {
   if (!contact?.peerId) return;
 
-  const existing = contacts.find(
-    item => item.peerId === contact.peerId
-  );
+  const existing = contacts.find(item => item.peerId === contact.peerId);
 
-  if (existing) {
-    Object.assign(existing, contact);
-  } else {
-    contacts.push(contact);
-  }
+  if (existing) Object.assign(existing, contact);
+  else contacts.push(contact);
 
   saveLocalContacts();
   renderContacts();
@@ -495,8 +387,7 @@ function renderContacts() {
 
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    avatar.textContent =
-      (contact.name || "U").charAt(0).toUpperCase();
+    avatar.textContent = (contact.name || "U").charAt(0).toUpperCase();
 
     const info = document.createElement("div");
     info.className = "contact-info";
@@ -505,14 +396,11 @@ function renderContacts() {
     title.textContent = contact.name || "Unknown User";
 
     const preview = document.createElement("p");
-    preview.textContent =
-      contact.lastMessage || contact.peerId;
+    preview.textContent = contact.lastMessage || contact.peerId;
 
     info.append(title, preview);
     item.append(avatar, info);
-
     item.addEventListener("click", () => openChat(contact));
-
     container.appendChild(item);
   });
 }
@@ -521,52 +409,28 @@ function filterContacts() {
   const search = $("contactSearch")?.value.toLowerCase() || "";
 
   document.querySelectorAll(".contact-item").forEach(item => {
-    item.style.display =
-      item.textContent.toLowerCase().includes(search)
-        ? "flex"
-        : "none";
+    item.style.display = item.textContent.toLowerCase().includes(search)
+      ? "flex" : "none";
   });
 }
 
-// 13. PEERJS
+// 8. PEERJS CONNECTION
 function startPeer() {
   if (!currentUser || typeof Peer === "undefined") {
-    if ($("networkBadge")) {
-      $("networkBadge").textContent = "PeerJS unavailable";
-    }
+    if ($("networkBadge")) $("networkBadge").textContent = "PeerJS unavailable";
     return;
   }
 
   destroyPeer();
-
-  peer = new Peer(undefined, {
-    debug: 1
-  });
+  peer = new Peer(undefined, { debug: 1 });
 
   peer.on("open", id => {
-    if ($("peerIdDisplay")) {
-      $("peerIdDisplay").textContent = id;
-    }
-
-    if ($("networkBadge")) {
-      $("networkBadge").textContent = "Online";
-    }
+    if ($("peerIdDisplay")) $("peerIdDisplay").textContent = id;
+    if ($("networkBadge")) $("networkBadge").textContent = "Online";
   });
 
-  peer.on("connection", connection => {
-    setupPeerConnection(connection);
-  });
-
-  peer.on("call", call => {
-    const accepted = window.confirm("Incoming call. Accept?");
-
-    if (!accepted) {
-      call.close();
-      return;
-    }
-
-    receiveCall(call);
-  });
+  peer.on("connection", setupPeerConnection);
+  peer.on("call", showIncomingCall);
 
   peer.on("error", error => {
     console.error("Peer error:", error);
@@ -574,13 +438,12 @@ function startPeer() {
   });
 
   peer.on("disconnected", () => {
-    if ($("networkBadge")) {
-      $("networkBadge").textContent = "Reconnecting...";
-    }
+    if ($("networkBadge")) $("networkBadge").textContent = "Reconnecting...";
+    if (peer && !peer.destroyed) peer.reconnect();
+  });
 
-    if (peer && !peer.destroyed) {
-      peer.reconnect();
-    }
+  peer.on("close", () => {
+    if ($("networkBadge")) $("networkBadge").textContent = "Offline";
   });
 }
 
@@ -604,33 +467,13 @@ function copyPeerId() {
 function connectPeer() {
   const friendId = $("friendPeerInput")?.value.trim();
 
-  if (!friendId) {
-    showToast("Enter a Live ID.");
-    return;
-  }
+  if (!friendId) return showToast("Enter a Live ID.");
+  if (!peer || !peer.open) return showToast("Your connection is not ready.");
+  if (friendId === peer.id) return showToast("You cannot connect to yourself.");
 
-  if (!peer || !peer.open) {
-    showToast("Your connection is not ready.");
-    return;
-  }
+  const existing = contacts.find(item => item.peerId === friendId);
 
-  if (friendId === peer.id) {
-    showToast("You cannot connect to yourself.");
-    return;
-  }
-
-  const existing = contacts.find(
-    contact => contact.peerId === friendId
-  );
-
-  if (existing) {
-    openChat(existing);
-  }
-
-  const connection = peer.connect(friendId, {
-    reliable: true
-  });
-
+  const connection = peer.connect(friendId, { reliable: true });
   setupPeerConnection(connection);
 
   addContact({
@@ -639,41 +482,32 @@ function connectPeer() {
     lastMessage: "Connecting..."
   });
 
-  if ($("friendPeerInput")) {
-    $("friendPeerInput").value = "";
-  }
+  if ($("friendPeerInput")) $("friendPeerInput").value = "";
+  if (existing) openChat(existing);
 
   showToast("Connecting to friend...");
 }
 
-// 14. PEER CONNECTION
 function setupPeerConnection(connection) {
   if (!connection) return;
 
   connection.on("open", () => {
-    const existing = contacts.find(
-      contact => contact.peerId === connection.peer
-    );
+    let contact = contacts.find(item => item.peerId === connection.peer);
 
-    if (!existing) {
-      addContact({
+    if (!contact) {
+      contact = {
         peerId: connection.peer,
         name: "PulseChat Friend",
         lastMessage: "Connected"
-      });
+      };
+      addContact(contact);
     }
 
     showToast("Friend connected.");
   });
 
-  connection.on("data", data => {
-    receivePeerMessage(connection.peer, data);
-  });
-
-  connection.on("close", () => {
-    showToast("Friend disconnected.");
-  });
-
+  connection.on("data", data => receivePeerMessage(connection.peer, data));
+  connection.on("close", () => showToast("Friend disconnected."));
   connection.on("error", error => {
     console.error(error);
     showToast("Peer connection failed.");
@@ -683,12 +517,11 @@ function setupPeerConnection(connection) {
 function getConnection() {
   if (!peer || !currentContact) return null;
 
-  const connections = peer.connections[currentContact.peerId] || [];
-
-  return connections.find(connection => connection.open) || null;
+  const list = peer.connections[currentContact.peerId] || [];
+  return list.find(connection => connection.open) || null;
 }
 
-// 15. OPEN CHAT
+// 9. CHAT
 function openChat(contact) {
   if (!contact) return;
 
@@ -699,25 +532,16 @@ function openChat(contact) {
   $("messagesFeed")?.classList.remove("hidden");
   $("composer")?.classList.remove("hidden");
 
-  if ($("activePeerName")) {
-    $("activePeerName").textContent = contact.name || "Friend";
-  }
-
+  if ($("activePeerName")) $("activePeerName").textContent = contact.name || "Friend";
   if ($("activePeerAvatar")) {
-    $("activePeerAvatar").textContent =
-      (contact.name || "U").charAt(0).toUpperCase();
+    $("activePeerAvatar").textContent = (contact.name || "U").charAt(0).toUpperCase();
   }
-
-  if ($("activePeerStatus")) {
-    $("activePeerStatus").textContent = "Peer connection";
-  }
+  if ($("activePeerStatus")) $("activePeerStatus").textContent = "Peer connection";
 
   $("appShell")?.classList.add("chat-open");
   $("mainApp")?.classList.add("chat-open");
 
-  if ($("messagesFeed")) {
-    $("messagesFeed").innerHTML = "";
-  }
+  if ($("messagesFeed")) $("messagesFeed").innerHTML = "";
 
   renderContacts();
   renderLocalMessages(contact);
@@ -729,19 +553,15 @@ function showSidebar() {
   $("appShell")?.classList.remove("chat-open");
 }
 
-// 16. LOCAL MESSAGE HISTORY
+// 10. LOCAL MESSAGE STORAGE
 function localMessageKey(contact) {
   return "pulse_history_" + contact.peerId;
 }
 
 function getLocalMessages(contact) {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(localMessageKey(contact)) || "[]"
-    );
-
+    const saved = JSON.parse(localStorage.getItem(localMessageKey(contact)) || "[]");
     return Array.isArray(saved) ? saved : [];
-
   } catch {
     return [];
   }
@@ -749,7 +569,6 @@ function getLocalMessages(contact) {
 
 function saveLocalMessage(contact, message) {
   const list = getLocalMessages(contact);
-
   list.push(message);
 
   localStorage.setItem(
@@ -762,49 +581,40 @@ function renderLocalMessages(contact) {
   getLocalMessages(contact).forEach(displayMessage);
 }
 
-// 17. MESSAGE DISPLAY
+// 11. MESSAGE DISPLAY
 function displayMessage(message) {
   const feed = $("messagesFeed");
   if (!feed || !message) return;
 
   const bubble = document.createElement("div");
-
-  bubble.className =
-    "message " +
+  bubble.className = "message " +
     (message.sender === "me" ? "sent" : "received");
 
   const content = document.createElement("div");
 
   if (message.type === "image" && message.content) {
     const image = document.createElement("img");
-
     image.src = message.content;
     image.alt = "Shared image";
     image.style.maxWidth = "220px";
     image.style.maxHeight = "220px";
     image.style.borderRadius = "10px";
-
     content.appendChild(image);
 
-  } else if (
-    (message.type === "document" || message.type === "voice") &&
-    message.content
-  ) {
+  } else if (message.type === "voice" && message.content) {
+    const audio = document.createElement("audio");
+    audio.controls = true;
+    audio.src = message.content;
+    audio.style.maxWidth = "220px";
+    content.appendChild(audio);
+
+  } else if (message.type === "document" && message.content) {
     const link = document.createElement("a");
-
     link.href = message.content;
-    link.download =
-      message.fileName ||
-      (message.type === "voice" ? "voice-message.webm" : "document");
-
-    link.textContent =
-      message.type === "voice"
-        ? "Download voice message"
-        : "Download " + (message.fileName || "document");
-
+    link.download = message.fileName || "document";
+    link.textContent = "Download " + (message.fileName || "document");
     link.style.color = "inherit";
     link.style.textDecoration = "underline";
-
     content.appendChild(link);
 
   } else {
@@ -813,21 +623,15 @@ function displayMessage(message) {
 
   const time = document.createElement("span");
   time.className = "message-time";
-
-  time.textContent = new Date(
-    message.created_at || Date.now()
-  ).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit"
-  });
+  time.textContent = new Date(message.created_at || Date.now())
+    .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   bubble.append(content, time);
   feed.appendChild(bubble);
-
   feed.scrollTop = feed.scrollHeight;
 }
 
-// 18. SEND TEXT MESSAGE
+// 12. SEND AND RECEIVE TEXT
 async function sendTextMessage() {
   if (!currentUser || !currentContact) {
     showToast("Select a conversation first.");
@@ -836,7 +640,6 @@ async function sendTextMessage() {
 
   const input = $("textInput");
   const content = input?.value.trim();
-
   if (!content) return;
 
   input.value = "";
@@ -852,21 +655,25 @@ async function sendTextMessage() {
   displayMessage(message);
 
   currentContact.lastMessage = content;
-
   saveLocalContacts();
   renderContacts();
 
   const connection = getConnection();
 
   if (connection) {
-    connection.send({
-      type: "text",
-      content,
-      created_at: message.created_at
-    });
+    try {
+      connection.send({
+        type: "text",
+        content,
+        created_at: message.created_at
+      });
+    } catch (error) {
+      console.error(error);
+      showToast("Peer message could not be sent.");
+    }
   }
 
-  if (currentContact.userId) {
+  if (currentContact.userId && db) {
     try {
       const { error } = await db.from("messages").insert({
         sender_id: currentUser.id,
@@ -875,59 +682,44 @@ async function sendTextMessage() {
       });
 
       if (error) throw error;
-
     } catch (error) {
       console.error("Cloud message error:", error);
       showToast("Cloud message failed.");
     }
-
   } else if (!connection) {
     showToast("Saved locally. Friend is not connected.");
   }
 }
 
-// 19. RECEIVE PEER MESSAGE
 function receivePeerMessage(peerId, data) {
   if (!data || typeof data !== "object") return;
 
-  const contact = contacts.find(
-    item => item.peerId === peerId
-  );
-
+  const contact = contacts.find(item => item.peerId === peerId);
   if (!contact) return;
 
-  if (!["text", "image", "document", "voice"].includes(data.type)) {
-    return;
-  }
-
+  if (!["text", "image", "document", "voice"].includes(data.type)) return;
   if (typeof data.content !== "string") return;
+  if (data.content.length > 2 * 1024 * 1024) return;
 
   const message = {
     sender: "other",
     type: data.type,
     content: data.content,
-    fileName: data.fileName || "",
+    fileName: typeof data.fileName === "string" ? data.fileName : "",
     created_at: data.created_at || new Date().toISOString()
   };
 
   saveLocalMessage(contact, message);
 
-  contact.lastMessage =
-    data.type === "text"
-      ? data.content
-      : "Media message";
-
+  contact.lastMessage = data.type === "text" ? data.content : "Media message";
   saveLocalContacts();
   renderContacts();
 
-  if (currentContact?.peerId === peerId) {
-    displayMessage(message);
-  } else {
-    showToast("New message from " + contact.name);
-  }
+  if (currentContact?.peerId === peerId) displayMessage(message);
+  else showToast("New message from " + contact.name);
 }
 
-// 20. CLOUD MESSAGE HISTORY
+// 13. CLOUD MESSAGE HISTORY
 async function loadCloudMessages(contact) {
   if (!currentUser || !contact?.userId || !db) return;
 
@@ -942,34 +734,35 @@ async function loadCloudMessages(contact) {
       .limit(100);
 
     if (error) throw error;
-
     if (currentContact?.peerId !== contact.peerId) return;
 
-    const localMessages = getLocalMessages(contact);
+    const local = getLocalMessages(contact);
 
     data.forEach(row => {
-      const duplicate = localMessages.some(message =>
-        message.content === row.content &&
-        message.created_at === row.created_at
+      const duplicate = local.some(message =>
+        message.cloudId && message.cloudId === row.id
       );
 
       if (duplicate) return;
 
-      displayMessage({
+      const message = {
         sender: row.sender_id === currentUser.id ? "me" : "other",
         type: "text",
         content: row.content,
-        created_at: row.created_at
-      });
-    });
+        created_at: row.created_at,
+        cloudId: row.id
+      };
 
+      saveLocalMessage(contact, message);
+      displayMessage(message);
+    });
   } catch (error) {
     console.error("Message history:", error);
     showToast("Could not load cloud messages.");
   }
 }
 
-// 21. REALTIME MESSAGES
+// 14. REALTIME
 function subscribeMessages() {
   if (!currentUser || !db) return;
 
@@ -977,53 +770,55 @@ function subscribeMessages() {
 
   realtimeChannel = db
     .channel("pulse-messages-" + currentUser.id)
-    .on(
-      "postgres_changes",
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "messages"
-      },
-      payload => {
-        const row = payload.new;
+    .on("postgres_changes", {
+      event: "INSERT",
+      schema: "public",
+      table: "messages",
+      filter: "receiver_id=eq." + currentUser.id
+    }, payload => {
+      const row = payload.new;
+      if (!row || row.sender_id === currentUser.id) return;
 
-        if (!row || row.sender_id === currentUser.id) return;
+      let contact = contacts.find(item => item.userId === row.sender_id);
 
-        const contact = contacts.find(
-          item => item.userId === row.sender_id
-        );
+      if (!contact) {
+        showToast("New message received. Add this user to contacts to chat.");
+        return;
+      }
 
-        if (!contact) return;
+      const duplicate = getLocalMessages(contact).some(item =>
+        item.cloudId && item.cloudId === row.id
+      );
 
+      if (!duplicate) {
         const message = {
           sender: "other",
           type: "text",
           content: row.content,
-          created_at: row.created_at
+          created_at: row.created_at,
+          cloudId: row.id
         };
 
-        const duplicate = getLocalMessages(contact).some(item =>
-          item.content === message.content &&
-          item.created_at === message.created_at
-        );
+        saveLocalMessage(contact, message);
 
-        if (!duplicate) {
-          saveLocalMessage(contact, message);
-        }
-
-        contact.lastMessage = row.content;
-
-        saveLocalContacts();
-        renderContacts();
-
-        if (currentContact?.userId === row.sender_id) {
-          if (!duplicate) displayMessage(message);
-        } else {
-          showToast("New cloud message received.");
+        if (currentContact?.peerId === contact.peerId) {
+          displayMessage(message);
         }
       }
-    )
-    .subscribe();
+
+      contact.lastMessage = row.content;
+      saveLocalContacts();
+      renderContacts();
+
+      if (currentContact?.peerId !== contact.peerId) {
+        showToast("New cloud message received.");
+      }
+    })
+    .subscribe(status => {
+      if (status === "SUBSCRIBED" && $("networkBadge")) {
+        $("networkBadge").textContent = "Online";
+      }
+    });
 }
 
 function stopRealtime() {
@@ -1033,7 +828,7 @@ function stopRealtime() {
   }
 }
 
-// 22. FILE VALIDATION
+// 15. FILES
 function validateFile(file) {
   if (!file) return false;
 
@@ -1045,139 +840,82 @@ function validateFile(file) {
   return true;
 }
 
-// 23. IMAGE TRANSFER
+function sendMediaFile(file, type) {
+  if (!currentContact) {
+    showToast("Select a conversation.");
+    return;
+  }
+
+  if (!validateFile(file)) return;
+
+  const connection = getConnection();
+  if (!connection) {
+    showToast("Friend must be connected.");
+    return;
+  }
+
+  const reader = new FileReader();
+
+  reader.onload = () => {
+    const message = {
+      sender: "me",
+      type,
+      content: reader.result,
+      fileName: file.name || "",
+      created_at: new Date().toISOString()
+    };
+
+    try {
+      connection.send({
+        type,
+        content: message.content,
+        fileName: message.fileName,
+        created_at: message.created_at
+      });
+
+      saveLocalMessage(currentContact, message);
+      displayMessage(message);
+
+      currentContact.lastMessage =
+        type === "image" ? "Photo" : "Document";
+
+      saveLocalContacts();
+      renderContacts();
+      showToast("File sent.");
+    } catch (error) {
+      console.error(error);
+      showToast("Could not send file.");
+    }
+  };
+
+  reader.onerror = () => showToast("Could not read file.");
+  reader.readAsDataURL(file);
+}
+
 function handleImageUpload(event) {
   const file = event.target.files?.[0];
-
-  if (!file) return;
-
-  if (!currentContact) {
-    showToast("Select a conversation.");
-    event.target.value = "";
-    return;
-  }
-
-  if (!file.type.startsWith("image/")) {
+  if (file && !file.type.startsWith("image/")) {
     showToast("Please select an image.");
-    event.target.value = "";
-    return;
+  } else if (file) {
+    sendMediaFile(file, "image");
   }
 
-  if (!validateFile(file)) {
-    event.target.value = "";
-    return;
-  }
-
-  const connection = getConnection();
-
-  if (!connection) {
-    showToast("Friend must be connected.");
-    event.target.value = "";
-    return;
-  }
-
-  const reader = new FileReader();
-
-  reader.onload = () => {
-    const message = {
-      sender: "me",
-      type: "image",
-      content: reader.result,
-      created_at: new Date().toISOString()
-    };
-
-    connection.send({
-      type: "image",
-      content: reader.result,
-      created_at: message.created_at
-    });
-
-    saveLocalMessage(currentContact, message);
-    displayMessage(message);
-
-    currentContact.lastMessage = "Photo";
-    saveLocalContacts();
-    renderContacts();
-
-    showToast("Image sent.");
-  };
-
-  reader.onerror = () => showToast("Could not read image.");
-
-  reader.readAsDataURL(file);
   event.target.value = "";
 }
 
-// 24. DOCUMENT TRANSFER
 function handleDocUpload(event) {
   const file = event.target.files?.[0];
-
-  if (!file) return;
-
-  if (!currentContact) {
-    showToast("Select a conversation.");
-    event.target.value = "";
-    return;
-  }
-
-  if (!validateFile(file)) {
-    event.target.value = "";
-    return;
-  }
-
-  const connection = getConnection();
-
-  if (!connection) {
-    showToast("Friend must be connected.");
-    event.target.value = "";
-    return;
-  }
-
-  const reader = new FileReader();
-
-  reader.onload = () => {
-    const message = {
-      sender: "me",
-      type: "document",
-      content: reader.result,
-      fileName: file.name,
-      created_at: new Date().toISOString()
-    };
-
-    connection.send({
-      type: "document",
-      content: reader.result,
-      fileName: file.name,
-      created_at: message.created_at
-    });
-
-    saveLocalMessage(currentContact, message);
-    displayMessage(message);
-
-    currentContact.lastMessage = "Document";
-    saveLocalContacts();
-    renderContacts();
-
-    showToast("Document sent.");
-  };
-
-  reader.onerror = () => showToast("Could not read document.");
-
-  reader.readAsDataURL(file);
+  if (file) sendMediaFile(file, "document");
   event.target.value = "";
 }
 
-// 25. VOICE RECORDING
+// 16. VOICE RECORDING
 async function toggleVoiceNote() {
-  if (!currentContact) {
-    showToast("Select a conversation.");
-    return;
-  }
+  if (!currentContact) return showToast("Select a conversation.");
 
   if (!navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === "undefined") {
-    showToast("Voice recording is not supported.");
-    return;
+    return showToast("Voice recording is not supported.");
   }
 
   if (mediaRecorder?.state === "recording") {
@@ -1186,28 +924,18 @@ async function toggleVoiceNote() {
   }
 
   try {
-    const connection = getConnection();
+    if (!getConnection()) return showToast("Friend must be connected.");
 
-    if (!connection) {
-      showToast("Friend must be connected.");
-      return;
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true
-    });
-
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     voiceChunks = [];
 
     mediaRecorder = new MediaRecorder(stream);
 
     mediaRecorder.ondataavailable = event => {
-      if (event.data.size > 0) {
-        voiceChunks.push(event.data);
-      }
+      if (event.data.size) voiceChunks.push(event.data);
     };
 
-    mediaRecorder.onstop = async () => {
+    mediaRecorder.onstop = () => {
       const blob = new Blob(voiceChunks, {
         type: mediaRecorder.mimeType || "audio/webm"
       });
@@ -1222,6 +950,9 @@ async function toggleVoiceNote() {
       const reader = new FileReader();
 
       reader.onload = () => {
+        const connection = getConnection();
+        if (!connection) return showToast("Friend disconnected.");
+
         const message = {
           sender: "me",
           type: "voice",
@@ -1229,14 +960,7 @@ async function toggleVoiceNote() {
           created_at: new Date().toISOString()
         };
 
-        const activeConnection = getConnection();
-
-        if (!activeConnection) {
-          showToast("Friend disconnected.");
-          return;
-        }
-
-        activeConnection.send({
+        connection.send({
           type: "voice",
           content: reader.result,
           created_at: message.created_at
@@ -1244,11 +968,9 @@ async function toggleVoiceNote() {
 
         saveLocalMessage(currentContact, message);
         displayMessage(message);
-
         currentContact.lastMessage = "Voice message";
         saveLocalContacts();
         renderContacts();
-
         showToast("Voice message sent.");
       };
 
@@ -1256,24 +978,18 @@ async function toggleVoiceNote() {
     };
 
     mediaRecorder.start();
-
     showToast("Recording started. Press microphone to stop.");
-
   } catch (error) {
     console.error(error);
     showToast("Microphone permission denied or unavailable.");
   }
 }
 
-// 26. STATUS
+// 17. STATUS
 function getStatuses() {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(STORAGE_STATUS) || "[]"
-    );
-
+    const saved = JSON.parse(localStorage.getItem(STORAGE_STATUS) || "[]");
     return Array.isArray(saved) ? saved : [];
-
   } catch {
     return [];
   }
@@ -1284,17 +1000,13 @@ function renderStatuses() {
   if (!container) return;
 
   container.innerHTML = "";
-
   const now = Date.now();
 
   const statuses = getStatuses().filter(status =>
-    now - status.createdAt < 24 * 60 * 60 * 1000
+    now - status.createdAt < 86400000
   );
 
-  localStorage.setItem(
-    STORAGE_STATUS,
-    JSON.stringify(statuses)
-  );
+  localStorage.setItem(STORAGE_STATUS, JSON.stringify(statuses));
 
   statuses.forEach(status => {
     const item = document.createElement("div");
@@ -1302,18 +1014,13 @@ function renderStatuses() {
 
     const avatar = document.createElement("div");
     avatar.className = "snap-avatar";
-    avatar.textContent =
-      (status.name || "U").charAt(0).toUpperCase();
+    avatar.textContent = (status.name || "U").charAt(0).toUpperCase();
 
     const name = document.createElement("span");
     name.textContent = status.name || "User";
 
     item.append(avatar, name);
-
-    item.onclick = () => {
-      showToast(status.text || "Status");
-    };
-
+    item.onclick = () => showToast(status.text || "Status");
     container.appendChild(item);
   });
 }
@@ -1322,40 +1029,27 @@ function createSnap() {
   if (!currentUser) return;
 
   const text = $("snapText")?.value.trim();
-
-  if (!text) {
-    showToast("Write something for your status.");
-    return;
-  }
+  if (!text) return showToast("Write something for your status.");
 
   const statuses = getStatuses();
 
   statuses.unshift({
     id: crypto.randomUUID(),
-    name:
-      currentUser.user_metadata?.display_name ||
-      currentUser.email?.split("@")[0] ||
-      "User",
+    name: currentUser.user_metadata?.display_name ||
+      currentUser.email?.split("@")[0] || "User",
     text,
     createdAt: Date.now()
   });
 
-  localStorage.setItem(
-    STORAGE_STATUS,
-    JSON.stringify(statuses)
-  );
+  localStorage.setItem(STORAGE_STATUS, JSON.stringify(statuses));
 
-  if ($("snapText")) {
-    $("snapText").value = "";
-  }
-
+  if ($("snapText")) $("snapText").value = "";
   renderStatuses();
   closeModal("createSnapModal");
-
   showToast("Status saved on this device.");
 }
 
-// 27. EMOJI
+// 18. EMOJI
 function toggleEmojiPicker() {
   $("emojiPicker")?.classList.toggle("hidden");
 }
@@ -1368,28 +1062,21 @@ function insertEmoji(emoji) {
   input.focus();
 }
 
-// 28. THEME
+// 19. THEME AND LANGUAGE
 function toggleTheme() {
   currentTheme = currentTheme === "dark" ? "light" : "dark";
-
   localStorage.setItem("pulse_theme", currentTheme);
-
   applyTheme();
 }
 
 function applyTheme() {
-  document.body.classList.toggle(
-    "dark",
-    currentTheme === "dark"
-  );
+  document.body.classList.toggle("dark", currentTheme === "dark");
 }
 
-// 29. LANGUAGE
 function setLanguage(language) {
   currentLanguage = "en";
 
   const root = $("htmlRoot") || document.documentElement;
-
   root.lang = "en";
   root.dir = "ltr";
 
@@ -1398,14 +1085,11 @@ function setLanguage(language) {
   }
 
   document.querySelectorAll(".languages button").forEach(button => {
-    button.classList.toggle(
-      "active",
-      button.textContent.trim() === "English"
-    );
+    button.classList.toggle("active", button.textContent.trim() === "English");
   });
 }
 
-// 30. MODALS
+// 20. MODALS AND CONTACT INFO
 function openModal(id) {
   $(id)?.classList.add("active");
 }
@@ -1418,13 +1102,11 @@ function openContactInfo() {
   if (!currentContact) return;
 
   if ($("contactInfoName")) {
-    $("contactInfoName").textContent =
-      currentContact.name || "Friend";
+    $("contactInfoName").textContent = currentContact.name || "Friend";
   }
 
   if ($("contactInfoId")) {
-    $("contactInfoId").textContent =
-      currentContact.peerId || "";
+    $("contactInfoId").textContent = currentContact.peerId || "";
   }
 
   if ($("contactInfoStatus")) {
@@ -1443,121 +1125,266 @@ function toggleChatMenu() {
   showToast("More chat features are being prepared.");
 }
 
-// 31. CALLS
-async function startCall(video = false) {
-  if (!currentContact || !peer) {
-    showToast("Select a friend first.");
+// 21. CALL MANAGEMENT
+function clearCallTimeout() {
+  if (callTimeout) {
+    clearTimeout(callTimeout);
+    callTimeout = null;
+  }
+}
+
+function showIncomingCall(call) {
+  if (!call) return;
+
+  if (activeCall || incomingCall) {
+    call.close();
     return;
   }
 
-  try {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Media devices are unavailable.");
-    }
+  incomingCall = call;
 
-    localStream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: Boolean(video)
-    });
+  const callerName = currentContact?.peerId === call.peer
+    ? currentContact.name
+    : "PulseChat user";
 
-    const call = peer.call(
-      currentContact.peerId,
-      localStream,
-      {
-        metadata: {
-          video: Boolean(video)
-        }
-      }
-    );
+  const isVideo = call.metadata?.video === true;
 
-    if (!call) {
-      throw new Error("Could not start call.");
-    }
+  let overlay = $("incomingCallOverlay");
 
-    activeCall = call;
-
-    setupCall(call);
-
-    if ($("callHeading")) {
-      $("callHeading").textContent =
-        video ? "Video Call" : "Voice Call";
-    }
-
-    if ($("callSubtext")) {
-      $("callSubtext").textContent = "Calling...";
-    }
-
-    if (video && $("localStreamVideo")) {
-      $("localStreamVideo").srcObject = localStream;
-    }
-
-    openModal("callModal");
-
-  } catch (error) {
-    console.error(error);
-    showToast("Call failed: " + error.message);
-    stopLocalStream();
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "incomingCallOverlay";
+    overlay.style.cssText =
+      "position:fixed;inset:0;z-index:99999;display:flex;" +
+      "align-items:center;justify-content:center;background:rgba(0,0,0,.75);padding:20px;";
+    document.body.appendChild(overlay);
   }
-}
 
-async function receiveCall(call) {
-  try {
-    const video = call.metadata?.video === true;
+  const panel = document.createElement("div");
+  panel.style.cssText =
+    "width:100%;max-width:360px;background:white;color:#111827;" +
+    "border-radius:20px;padding:28px 22px;text-align:center;" +
+    "font-family:Arial,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.3);";
 
-    localStream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video
-    });
+  const icon = document.createElement("div");
+  icon.textContent = isVideo ? "📹" : "☎";
+  icon.style.cssText =
+    "font-size:36px;margin:0 auto 14px;width:68px;height:68px;" +
+    "border-radius:50%;background:#e8f5ee;display:flex;align-items:center;justify-content:center;";
 
-    call.answer(localStream);
+  const heading = document.createElement("h2");
+  heading.textContent = "Incoming " + (isVideo ? "Video" : "Voice") + " Call";
 
-    activeCall = call;
+  const name = document.createElement("p");
+  name.textContent = callerName || "PulseChat user";
+  name.style.color = "#64748b";
 
-    setupCall(call);
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;gap:12px;justify-content:center;margin-top:22px;";
 
-    if ($("callHeading")) {
-      $("callHeading").textContent =
-        video ? "Video Call" : "Voice Call";
-    }
+  const accept = document.createElement("button");
+  accept.textContent = "Accept";
+  accept.style.cssText =
+    "border:0;border-radius:10px;padding:13px 22px;background:#00a884;color:white;font-weight:bold;cursor:pointer;";
 
-    if (video && $("localStreamVideo")) {
-      $("localStreamVideo").srcObject = localStream;
-    }
+  const reject = document.createElement("button");
+  reject.textContent = "Reject";
+  reject.style.cssText =
+    "border:0;border-radius:10px;padding:13px 22px;background:#ef4444;color:white;font-weight:bold;cursor:pointer;";
 
-    openModal("callModal");
+  actions.append(accept, reject);
+  panel.append(icon, heading, name, actions);
+  overlay.replaceChildren(panel);
 
-  } catch (error) {
-    console.error(error);
+  accept.addEventListener("click", () => {
+    if (incomingCall !== call) return;
+    removeIncomingCallUI();
+    receiveCall(call);
+  });
+
+  reject.addEventListener("click", () => {
+    if (incomingCall !== call) return;
+    incomingCall = null;
     call.close();
-    stopLocalStream();
-    showToast("Could not answer call.");
-  }
-}
-
-function setupCall(call) {
-  call.on("stream", remoteStream => {
-    if ($("remoteStreamVideo")) {
-      $("remoteStreamVideo").srcObject = remoteStream;
-    }
-
-    if ($("callSubtext")) {
-      $("callSubtext").textContent = "Connected";
-    }
+    removeIncomingCallUI();
+    showToast("Call rejected.");
   });
 
   call.on("close", () => {
-    if (activeCall === call) {
-      activeCall = null;
-      stopLocalStream();
-      closeModal("callModal");
+    if (incomingCall === call) {
+      incomingCall = null;
+      removeIncomingCallUI();
     }
   });
 
   call.on("error", error => {
     console.error(error);
+    if (incomingCall === call) {
+      incomingCall = null;
+      removeIncomingCallUI();
+    }
+    showToast("Incoming call failed.");
+  });
+}
+
+function removeIncomingCallUI() {
+  $("incomingCallOverlay")?.remove();
+}
+
+async function startCall(video = false) {
+  if (!currentContact || !peer) return showToast("Select a friend first.");
+  if (!peer.open) return showToast("Your connection is not ready.");
+  if (activeCall || incomingCall) return showToast("A call is already active.");
+  if (!currentContact.peerId) return showToast("Friend Live ID is missing.");
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return showToast("Calls require HTTPS and media permissions.");
+  }
+
+  const targetId = currentContact.peerId;
+
+  try {
+    showToast("Requesting microphone and camera permission...");
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: Boolean(video)
+    });
+
+    if (!peer || peer.destroyed || activeCall || incomingCall ||
+        currentContact?.peerId !== targetId) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+
+    localStream = stream;
+
+    const call = peer.call(targetId, stream, {
+      metadata: { video: Boolean(video) }
+    });
+
+    if (!call) throw new Error("Could not start call.");
+
+    activeCall = call;
+
+    if ($("callHeading")) {
+      $("callHeading").textContent = video ? "Video Call" : "Voice Call";
+    }
+
+    if ($("callSubtext")) $("callSubtext").textContent = "Calling...";
+
+    if ($("localStreamVideo")) {
+      $("localStreamVideo").srcObject = video ? localStream : null;
+      $("localStreamVideo").muted = true;
+      if (video) $("localStreamVideo").play().catch(() => {});
+    }
+
+    openModal("callModal");
+    setupCall(call);
+
+    clearCallTimeout();
+    callTimeout = setTimeout(() => {
+      if (activeCall === call) {
+        showToast("No answer. Call ended.");
+        endActiveCall();
+      }
+    }, 45000);
+
+  } catch (error) {
+    console.error("Start call:", error);
+    stopLocalStream();
+    closeModal("callModal");
+    showToast("Call failed: " + (error.message || "Unknown error"));
+  }
+}
+
+async function receiveCall(call) {
+  if (!call || activeCall) {
+    call?.close();
+    return;
+  }
+
+  try {
+    const video = call.metadata?.video === true;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Media devices are unavailable.");
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video
+    });
+
+    if (call.open === false || incomingCall && incomingCall !== call) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+
+    localStream = stream;
+    incomingCall = null;
+    activeCall = call;
+
+    call.answer(stream);
+
+    if ($("callHeading")) {
+      $("callHeading").textContent = video ? "Video Call" : "Voice Call";
+    }
+
+    if ($("callSubtext")) $("callSubtext").textContent = "Connecting...";
+
+    if ($("localStreamVideo")) {
+      $("localStreamVideo").srcObject = video ? stream : null;
+      $("localStreamVideo").muted = true;
+      if (video) $("localStreamVideo").play().catch(() => {});
+    }
+
+    openModal("callModal");
+    setupCall(call);
+
+  } catch (error) {
+    console.error("Answer call:", error);
+    incomingCall = null;
+
+    try { call.close(); } catch {}
+    stopLocalStream();
+    removeIncomingCallUI();
+
+    showToast("Could not answer call: " + error.message);
+  }
+}
+
+function setupCall(call) {
+  if (!call) return;
+
+  call.on("stream", remoteStream => {
+    clearCallTimeout();
+
+    if ($("remoteStreamVideo")) {
+      $("remoteStreamVideo").srcObject = remoteStream;
+      $("remoteStreamVideo").play().catch(() => {});
+    }
+
+    if ($("callSubtext")) $("callSubtext").textContent = "Connected";
+    showToast("Call connected.");
+  });
+
+  call.on("close", () => {
+    if (activeCall !== call) return;
+
+    activeCall = null;
+    clearCallTimeout();
+    stopLocalStream();
+    closeModal("callModal");
+    showToast("Call ended.");
+  });
+
+  call.on("error", error => {
+    console.error("Call error:", error);
 
     if (activeCall === call) {
       activeCall = null;
+      clearCallTimeout();
       stopLocalStream();
       closeModal("callModal");
     }
@@ -1567,75 +1394,71 @@ function setupCall(call) {
 }
 
 function toggleAudioTrack() {
-  if (!localStream) return;
+  const track = localStream?.getAudioTracks()[0];
+  if (!track) return showToast("Microphone is unavailable.");
 
-  const track = localStream.getAudioTracks()[0];
-
-  if (track) {
-    track.enabled = !track.enabled;
-
-    showToast(
-      track.enabled ? "Microphone on." : "Microphone muted."
-    );
-  }
+  track.enabled = !track.enabled;
+  showToast(track.enabled ? "Microphone on." : "Microphone muted.");
 }
 
 function toggleVideoTrack() {
-  if (!localStream) return;
+  const track = localStream?.getVideoTracks()[0];
+  if (!track) return showToast("Camera is unavailable in this voice call.");
 
-  const track = localStream.getVideoTracks()[0];
-
-  if (track) {
-    track.enabled = !track.enabled;
-
-    showToast(
-      track.enabled ? "Camera on." : "Camera off."
-    );
-  }
+  track.enabled = !track.enabled;
+  showToast(track.enabled ? "Camera on." : "Camera off.");
 }
 
 function stopLocalStream() {
   if (localStream) {
-    localStream.getTracks().forEach(track => track.stop());
+    localStream.getTracks().forEach(track => {
+      try { track.stop(); } catch (error) { console.warn(error); }
+    });
     localStream = null;
   }
 
-  if ($("localStreamVideo")) {
-    $("localStreamVideo").srcObject = null;
-  }
-
-  if ($("remoteStreamVideo")) {
-    $("remoteStreamVideo").srcObject = null;
-  }
+  ["localStreamVideo", "remoteStreamVideo"].forEach(id => {
+    const video = $(id);
+    if (video) {
+      video.pause();
+      video.srcObject = null;
+    }
+  });
 }
 
 function endActiveCall() {
-  const call = activeCall;
-  activeCall = null;
+  clearCallTimeout();
 
-  if (call) {
-    call.close();
+  const call = activeCall;
+  const pending = incomingCall;
+
+  activeCall = null;
+  incomingCall = null;
+
+  removeIncomingCallUI();
+
+  try { call?.close(); } catch (error) { console.warn(error); }
+
+  if (pending && pending !== call) {
+    try { pending.close(); } catch (error) { console.warn(error); }
   }
 
   stopLocalStream();
   closeModal("callModal");
 }
 
-// 32. SIDEBAR AND ATTACHMENTS
+// 22. MENUS
 function toggleAttachMenu() {
-  showToast(
-    "Choose an attachment using the photo or document buttons."
-  );
+  showToast("Choose an attachment using the photo or document buttons.");
 }
 
 function toggleSidebarMenu() {
   showToast("Use the profile and theme buttons.");
 }
 
-// 33. ENTER TO SEND
+// 23. ENTER TO SEND
 function setupEnterToSend() {
   const input = $("textInput");
-
   if (!input) return;
 
   input.addEventListener("keydown", event => {
@@ -1646,7 +1469,7 @@ function setupEnterToSend() {
   });
 }
 
-// 34. TOAST
+// 24. TOAST
 function showToast(message) {
   const toast = $("toast");
 
@@ -1665,27 +1488,21 @@ function showToast(message) {
   }, 3000);
 }
 
-// 35. CLEANUP
+// 25. CLEANUP
 window.addEventListener("beforeunload", () => {
   stopRealtime();
+  clearCallTimeout();
 
-  if (peer) {
-    peer.destroy();
-  }
-
+  if (peer) peer.destroy();
   stopLocalStream();
 });
 
-// 36. HTML FUNCTION CONNECTIONS
+// 26. HTML FUNCTION CONNECTIONS
 Object.assign(window, {
   handleLogin: event => {
     event?.preventDefault();
-
-    return isRegisterMode
-      ? registerUser()
-      : loginUser();
+    return isRegisterMode ? registerUser() : loginUser();
   },
-
   toggleAuthMode,
   signInWithGoogle,
   logoutUser,
