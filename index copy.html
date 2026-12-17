@@ -1,0 +1,267 @@
+
+<!DOCTYPE html>
+<html lang="en" dir="ltr" id="htmlRoot">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#075e54">
+  <meta name="description" content="PulseChat — Connect, chat and call.">
+  <title>PulseChat — Connect Everywhere</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script defer src="script.js"></script>
+</head>
+
+<body>
+
+  <!-- AUTHENTICATION -->
+  <section id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-logo">P</div>
+      <h1>PulseChat</h1>
+      <p id="authDescription">Sign in to your PulseChat account</p>
+
+      <form id="authForm">
+        <div id="nameGroup" class="hidden">
+          <label>Full name</label>
+          <input id="loginName" type="text" placeholder="Your name">
+        </div>
+
+        <div id="handleGroup" class="hidden">
+          <label>Username</label>
+          <input id="loginHandle" type="text" placeholder="username">
+        </div>
+
+        <label>Email address</label>
+        <input id="loginEmail" type="email" placeholder="Enter email" required>
+
+        <label>Password</label>
+        <input id="loginPassword" type="password" placeholder="Enter password" required>
+
+        <p id="authMessage"></p>
+
+        <button id="authSubmit" type="submit" class="primary-btn">Sign In</button>
+      </form>
+
+      <button id="googleLoginBtn" class="google-btn" type="button">
+        Continue with Google
+      </button>
+
+      <button id="authModeBtn" class="text-btn" type="button">
+        Create a new account
+      </button>
+    </div>
+  </section>
+
+  <!-- MAIN APPLICATION -->
+  <section id="mainApp" class="hidden">
+
+    <div class="app-shell" id="appShell">
+
+      <!-- SIDEBAR -->
+      <aside class="sidebar">
+
+        <header class="sidebar-header">
+          <div class="brand-small">
+            <span class="brand-logo small">P</span>
+            <h2>PulseChat</h2>
+          </div>
+
+          <span id="networkBadge" class="network-badge">Connecting...</span>
+        </header>
+
+        <!-- PROFILE -->
+        <div class="my-profile" onclick="openProfilePanel()">
+          <div class="avatar my-avatar" id="myAvatar">U</div>
+          <div class="profile-info">
+            <h3 id="myDisplayName">My Account</h3>
+            <span>My Profile</span>
+          </div>
+          <button type="button" class="icon-btn" onclick="event.stopPropagation();openProfilePanel()">⚙</button>
+        </div>
+
+        <!-- STATUS -->
+        <div class="section-heading">
+          <h3>Stories</h3>
+          <button type="button" onclick="openModal('createSnapModal')">＋ Add</button>
+        </div>
+
+        <div id="snapsContainer" class="stories-list"></div>
+
+        <!-- LIVE ID -->
+        <div class="live-id-card">
+          <div>
+            <span>Your Live ID</span>
+            <strong id="peerIdDisplay">...</strong>
+          </div>
+          <button type="button" onclick="copyPeerId()">Copy</button>
+        </div>
+
+        <!-- CONTACT SEARCH -->
+        <div class="section-heading">
+          <h3>Messages</h3>
+          <span>Chats</span>
+        </div>
+
+        <input
+          id="contactSearch"
+          class="search-input"
+          type="search"
+          placeholder="Search people..."
+          oninput="filterContacts()"
+        >
+
+        <div class="connect-box">
+          <input id="friendPeerInput" type="text" placeholder="Enter friend's Live ID">
+          <button type="button" onclick="connectPeer()">Connect</button>
+        </div>
+
+        <div id="contactsContainer" class="contacts-list"></div>
+
+        <footer class="sidebar-footer">
+          <button type="button" onclick="toggleTheme()">◐ Theme</button>
+          <button type="button" onclick="logoutUser()">↪ Logout</button>
+        </footer>
+
+      </aside>
+
+      <!-- CHAT AREA -->
+      <main class="chat-area">
+
+        <!-- EMPTY STATE -->
+        <div id="chatEmpty" class="chat-empty">
+          <div class="empty-icon">✉</div>
+          <h2>Welcome to PulseChat</h2>
+          <p>Select a conversation and start connecting.</p>
+        </div>
+
+        <!-- CHAT HEADER -->
+        <header id="chatTopbar" class="chat-topbar hidden">
+
+          <button type="button" class="back-btn" onclick="showSidebar()">←</button>
+
+          <div class="avatar" id="activePeerAvatar">U</div>
+
+          <div class="chat-user-info">
+            <h3 id="activePeerName">Friend</h3>
+            <span id="activePeerStatus">Online</span>
+          </div>
+
+          <div class="chat-actions">
+            <button type="button" title="Voice call" onclick="startCall(false)">☎</button>
+            <button type="button" title="Video call" onclick="startCall(true)">▣</button>
+            <button type="button" title="Contact information" onclick="openContactInfo()">ⓘ</button>
+            <button type="button" title="More" onclick="toggleChatMenu()">⋮</button>
+          </div>
+
+        </header>
+
+        <!-- MESSAGES -->
+        <div id="messagesFeed" class="messages-feed hidden"></div>
+
+        <!-- COMPOSER -->
+        <div id="composer" class="composer hidden">
+
+          <button type="button" onclick="toggleEmojiPicker()">☺</button>
+
+          <div id="emojiPicker" class="emoji-picker hidden">
+            <button type="button" onclick="insertEmoji('😀')">😀</button>
+            <button type="button" onclick="insertEmoji('😂')">😂</button>
+            <button type="button" onclick="insertEmoji('❤️')">❤️</button>
+            <button type="button" onclick="insertEmoji('👍')">👍</button>
+            <button type="button" onclick="insertEmoji('🔥')">🔥</button>
+            <button type="button" onclick="insertEmoji('😍')">😍</button>
+          </div>
+
+          <label class="attach-button" title="Send photo">
+            📷
+            <input type="file" accept="image/*" hidden onchange="handleImageUpload(event)">
+          </label>
+
+          <label class="attach-button" title="Send document">
+            📎
+            <input type="file" hidden onchange="handleDocUpload(event)">
+          </label>
+
+          <input id="textInput" type="text" placeholder="Type a message..." autocomplete="off">
+
+          <button type="button" class="voice-button" onclick="toggleVoiceNote()" title="Voice message">🎙</button>
+          <button type="button" class="send-button" onclick="sendTextMessage()" title="Send">➤</button>
+
+        </div>
+
+      </main>
+    </div>
+  </section>
+
+  <!-- PROFILE MODAL -->
+  <div class="modal-backdrop" id="profilePanel">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('profilePanel')">×</button>
+      <h2>Your Profile</h2>
+
+      <label>Display name</label>
+      <input id="profileDisplayName" type="text">
+
+      <label>Username</label>
+      <input id="profileUsername" type="text" disabled>
+
+      <label>About</label>
+      <textarea id="profileBio" placeholder="Tell people about yourself"></textarea>
+
+      <p id="profileUserId"></p>
+      <button class="primary-btn" onclick="saveProfile()">Save Profile</button>
+    </div>
+  </div>
+
+  <!-- CREATE STATUS -->
+  <div class="modal-backdrop" id="createSnapModal">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('createSnapModal')">×</button>
+      <h2>Create Story</h2>
+      <textarea id="snapText" placeholder="What's happening?"></textarea>
+      <button class="primary-btn" onclick="createSnap()">Share Story</button>
+    </div>
+  </div>
+
+  <!-- CONTACT INFO -->
+  <div class="modal-backdrop" id="contactInfoModal">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('contactInfoModal')">×</button>
+      <div class="avatar large" id="contactInfoAvatar">U</div>
+      <h2 id="contactInfoName">Friend</h2>
+      <p id="contactInfoId"></p>
+      <p id="contactInfoStatus"></p>
+    </div>
+  </div>
+
+  <!-- ACTIVE CALL -->
+  <div class="modal-backdrop call-modal" id="callModal">
+    <div class="call-stage">
+      <h2 id="callHeading">Voice Call</h2>
+      <p id="callSubtext">Connecting...</p>
+      <p id="remoteStreamName"></p>
+
+      <div class="call-videos">
+        <video id="remoteStreamVideo" autoplay playsinline></video>
+        <video id="localStreamVideo" autoplay playsinline muted></video>
+      </div>
+
+      <div class="call-controls">
+        <button type="button" onclick="toggleAudioTrack()">🎙</button>
+        <button type="button" onclick="toggleVideoTrack()">▣</button>
+        <button class="end-call" type="button" onclick="endActiveCall()">☎</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast"></div>
+
+</body>
+</html>
