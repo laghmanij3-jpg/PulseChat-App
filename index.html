@@ -44,7 +44,6 @@
         <input id="loginPassword" type="password" placeholder="Enter password" required>
 
         <p id="authMessage"></p>
-
         <button id="authSubmit" type="submit" class="primary-btn">Sign In</button>
       </form>
 
@@ -60,7 +59,6 @@
 
   <!-- MAIN APPLICATION -->
   <section id="mainApp" class="hidden">
-
     <div class="app-shell" id="appShell">
 
       <!-- SIDEBAR -->
@@ -71,26 +69,25 @@
             <span class="brand-logo small">P</span>
             <h2>PulseChat</h2>
           </div>
-
           <span id="networkBadge" class="network-badge">Connecting...</span>
         </header>
 
-        <!-- PROFILE -->
+        <!-- MY PROFILE -->
         <div class="my-profile" onclick="openProfilePanel()">
           <div class="avatar my-avatar" id="myAvatar">U</div>
           <div class="profile-info">
             <h3 id="myDisplayName">My Account</h3>
             <span>My Profile</span>
           </div>
-          <button type="button" class="icon-btn" onclick="event.stopPropagation();openProfilePanel()">⚙</button>
+          <button type="button" class="icon-btn"
+            onclick="event.stopPropagation();openProfilePanel()">⚙</button>
         </div>
 
-        <!-- STATUS -->
+        <!-- STORIES -->
         <div class="section-heading">
           <h3>Stories</h3>
           <button type="button" onclick="openModal('createSnapModal')">＋ Add</button>
         </div>
-
         <div id="snapsContainer" class="stories-list"></div>
 
         <!-- LIVE ID -->
@@ -108,16 +105,13 @@
           <span>Chats</span>
         </div>
 
-        <input
-          id="contactSearch"
-          class="search-input"
-          type="search"
-          placeholder="Search people..."
-          oninput="filterContacts()"
-        >
+        <input id="contactSearch" class="search-input"
+          type="search" placeholder="Search people..."
+          oninput="filterContacts()">
 
         <div class="connect-box">
-          <input id="friendPeerInput" type="text" placeholder="Enter friend's Live ID">
+          <input id="friendPeerInput" type="text"
+            placeholder="Enter friend's Live ID">
           <button type="button" onclick="connectPeer()">Connect</button>
         </div>
 
@@ -125,6 +119,7 @@
 
         <footer class="sidebar-footer">
           <button type="button" onclick="toggleTheme()">◐ Theme</button>
+          <button type="button" onclick="openModal('privacyModal')">🔒 Privacy</button>
           <button type="button" onclick="logoutUser()">↪ Logout</button>
         </footer>
 
@@ -133,7 +128,6 @@
       <!-- CHAT AREA -->
       <main class="chat-area">
 
-        <!-- EMPTY STATE -->
         <div id="chatEmpty" class="chat-empty">
           <div class="empty-icon">✉</div>
           <h2>Welcome to PulseChat</h2>
@@ -142,7 +136,6 @@
 
         <!-- CHAT HEADER -->
         <header id="chatTopbar" class="chat-topbar hidden">
-
           <button type="button" class="back-btn" onclick="showSidebar()">←</button>
 
           <div class="avatar" id="activePeerAvatar">U</div>
@@ -158,8 +151,15 @@
             <button type="button" title="Contact information" onclick="openContactInfo()">ⓘ</button>
             <button type="button" title="More" onclick="toggleChatMenu()">⋮</button>
           </div>
-
         </header>
+
+        <!-- MESSAGE SEARCH -->
+        <div id="messageSearchBar" class="message-search-bar hidden">
+          <input id="messageSearchInput" type="search"
+            placeholder="Search messages..."
+            oninput="searchMessages()">
+          <button type="button" onclick="clearMessageSearch()">✕</button>
+        </div>
 
         <!-- MESSAGES -->
         <div id="messagesFeed" class="messages-feed hidden"></div>
@@ -180,7 +180,8 @@
 
           <label class="attach-button" title="Send photo">
             📷
-            <input type="file" accept="image/*" hidden onchange="handleImageUpload(event)">
+            <input type="file" accept="image/*" hidden
+              onchange="handleImageUpload(event)">
           </label>
 
           <label class="attach-button" title="Send document">
@@ -188,11 +189,14 @@
             <input type="file" hidden onchange="handleDocUpload(event)">
           </label>
 
-          <input id="textInput" type="text" placeholder="Type a message..." autocomplete="off">
+          <input id="textInput" type="text"
+            placeholder="Type a message..." autocomplete="off">
 
-          <button type="button" class="voice-button" onclick="toggleVoiceNote()" title="Voice message">🎙</button>
-          <button type="button" class="send-button" onclick="sendTextMessage()" title="Send">➤</button>
+          <button type="button" class="voice-button"
+            onclick="toggleVoiceNote()" title="Voice message">🎙</button>
 
+          <button type="button" class="send-button"
+            onclick="sendTextMessage()" title="Send">➤</button>
         </div>
 
       </main>
@@ -205,6 +209,17 @@
       <button class="modal-close" onclick="closeModal('profilePanel')">×</button>
       <h2>Your Profile</h2>
 
+      <div class="profile-photo-editor">
+        <div class="avatar large" id="profilePhotoPreview">U</div>
+        <label class="primary-btn" for="profilePhotoInput">
+          Change Profile Photo
+        </label>
+        <input id="profilePhotoInput" type="file"
+          accept="image/png,image/jpeg,image/webp" hidden
+          onchange="uploadProfilePhoto(event)">
+        <p>JPG, PNG or WEBP · Maximum 2 MB</p>
+      </div>
+
       <label>Display name</label>
       <input id="profileDisplayName" type="text">
 
@@ -212,7 +227,8 @@
       <input id="profileUsername" type="text" disabled>
 
       <label>About</label>
-      <textarea id="profileBio" placeholder="Tell people about yourself"></textarea>
+      <textarea id="profileBio"
+        placeholder="Tell people about yourself"></textarea>
 
       <p id="profileUserId"></p>
       <button class="primary-btn" onclick="saveProfile()">Save Profile</button>
@@ -237,6 +253,87 @@
       <h2 id="contactInfoName">Friend</h2>
       <p id="contactInfoId"></p>
       <p id="contactInfoStatus"></p>
+
+      <div class="contact-safety-actions">
+        <button type="button" onclick="blockCurrentContact()">
+          Block User
+        </button>
+        <button type="button" onclick="reportCurrentContact()">
+          Report User
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRIVACY & SECURITY -->
+  <div class="modal-backdrop" id="privacyModal">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('privacyModal')">×</button>
+      <h2>Privacy & Security</h2>
+      <p>Manage your account privacy.</p>
+
+      <label for="profileVisibility">Profile visibility</label>
+      <select id="profileVisibility">
+        <option value="public">Public</option>
+        <option value="contacts">Contacts only</option>
+        <option value="private">Private</option>
+      </select>
+
+      <label class="setting-row">
+        <input id="showOnlineStatus" type="checkbox" checked>
+        Show my online status
+      </label>
+
+      <button class="primary-btn" onclick="savePrivacySettings()">
+        Save Privacy Settings
+      </button>
+
+      <hr>
+
+      <h3>Notifications</h3>
+      <p>Allow browser notifications for new messages.</p>
+      <button class="primary-btn" onclick="enableNotifications()">
+        Enable Notifications
+      </button>
+      <p id="notificationStatus"></p>
+
+      <hr>
+      <button type="button" onclick="closeModal('privacyModal');openBlockedUsers()">
+        Manage Blocked Users
+      </button>
+    </div>
+  </div>
+
+  <!-- BLOCKED USERS -->
+  <div class="modal-backdrop" id="blockedUsersModal">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('blockedUsersModal')">×</button>
+      <h2>Blocked Users</h2>
+      <div id="blockedUsersList"></div>
+    </div>
+  </div>
+
+  <!-- REPORT USER -->
+  <div class="modal-backdrop" id="reportModal">
+    <div class="modal-card">
+      <button class="modal-close" onclick="closeModal('reportModal')">×</button>
+      <h2>Report User</h2>
+      <p>Choose a reason for your report.</p>
+
+      <select id="reportReason">
+        <option value="spam">Spam</option>
+        <option value="harassment">Harassment or bullying</option>
+        <option value="impersonation">Impersonation</option>
+        <option value="inappropriate">Inappropriate content</option>
+        <option value="other">Other</option>
+      </select>
+
+      <textarea id="reportDetails"
+        placeholder="Additional details (optional)"></textarea>
+
+      <button class="primary-btn" onclick="submitUserReport()">
+        Submit Report
+      </button>
     </div>
   </div>
 
