@@ -1536,3 +1536,712 @@ Object.assign(window, {
 });
 
 console.log("PulseChat application loaded successfully.");
+
+/* =====================================================
+   PULSECHAT — NEW FEATURES ADD-ON
+   Profile Photos • Notifications • Search
+   Block • Report • Privacy
+   Add this section BELOW your existing script.js code.
+===================================================== */
+
+// 1. NEW STORAGE
+const PULSE_BLOCKED_KEY = "pulsechat_blocked_users_v1";
+
+function getLocalBlockedUsers() {
+  try {
+    const data = JSON.parse(localStorage.getItem(PULSE_BLOCKED_KEY) || "[]");
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalBlockedUsers(list) {
+  localStorage.setItem(PULSE_BLOCKED_KEY, JSON.stringify(list));
+}
+
+function isContactBlocked(contact) {
+  if (!contact) return false;
+
+  return getLocalBlockedUsers().some(id =>
+    id === contact.peerId || (contact.userId && id === contact.userId)
+  );
+}
+
+// 2. PROFILE DATABASE SETUP
+async function ensurePulseProfile(user) {
+  if (!db || !user) return;
+
+  const metadata = user.user_metadata || {};
+  const defaultName =
+    metadata.display_name ||
+    metadata.full_name ||
+    user.email?.split("@")[0] ||
+    "PulseChat User";
+
+  try {
+    const { data: existing, error: readError } = await db
+      .from("profiles")
+      .select("*")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (readError) throw readError;
+
+    const profile = {
+      id: user.id,
+      display_name: existing?.display_name || defaultName,
+      username: existing?.username || metadata.username || null,
+      bio: existing?.bio || metadata.bio || "",
+      avatar_url: existing?.avatar_url || null,
+      show_online: existing?.show_online ?? true,
+      profile_visibility: existing?.profile_visibility || "public"
+    };
+
+    const { error } = await db
+      .from("profiles")
+      .upsert(profile, { onConflict: "id" });
+
+    if (error) throw error;
+
+    applyProfilePhoto(profile.avatar_url);
+
+    if ($("profileBio")) {
+      $("profileBio").value = profile.bio || "";
+    }
+
+    if ($("profileUsername")) {
+      $("profileUsername").value = profile.username || "";
+    }
+
+    if ($("profileVisibility")) {
+      $("profileVisibility").value = profile.profile_visibility;
+    }
+
+    if ($("showOnlineStatus")) {
+      $("showOnlineStatus").checked = profile.show_online;
+    }
+
+  } catch (error) {
+    console.error("Profile setup:", error);
+    showToast("Could not load profile settings.");
+  }
+}
+
+// Keep the original activation process and add profile loading.
+const pulseOriginalActivateUser = activateUser;
+
+activateUser = async function(user) {
+  await pulseOriginalActivateUser(user);
+
+  if (user && currentUser?.id === user.id) {
+    await ensurePulseProfile(user);
+    await loadPrivacySettings();
+  }
+};
+
+// 3. PROFILE PHOTO DISPLAY
+function applyProfilePhoto(url) {
+  const avatarElements = [
+    $("myAvatar"),
+    $("profilePhotoPreview")
+  ].filter(Boolean);
+
+  avatarElements.forEach(element => {
+    if (element.tagName === "IMG") {
+      if (url) {
+        element.src = url;
+        element.classList.remove("hidden");
+      }
+      return;
+    }
+
+    if (url) {
+      const image = document.createElement("img");
+      image.src = url;
+      image.alt = "Profile photo";
+      image.style.width = "100%";
+      image.style.height = "100%";
+      image.style.objectFit = "cover";
+      image.style.borderRadius = "50%";
+
+      image.onerror = () => {
+        element.textContent =
+          (currentUser?.user_metadata?.display_name || "U")
+            .charAt(0).toUpperCase();
+      };
+
+      element.replaceChildren(image);
+    } else {
+      const name =
+        currentUser?.user_metadata?.display_name ||
+        currentUser?.email?.split("@")[0] ||
+        "U";
+
+      element.textContent = name.charAt(0).toUpperCase();
+    }
+  });
+}
+
+// 4. UPLOAD PROFILE PHOTO
+async function uploadProfilePhoto(event) {
+  const file = event?.target?.files?.[0];
+
+  if (!file || !currentUser || !db) return;
+
+  const allowedTypes = [
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+  ];
+
+  if (!allowedTypes.includes(file.type)) {
+    showToast("Choose a JPG, PNG or WEBP image.");
+    event.target.value = "";
+    return;
+  }
+
+  if (file.size > 2 * 1024 * 1024) {
+    showToast("Profile photo must be smaller than 2 MB.");
+    event.target.value = "";
+    return;
+  }
+
+  const extension = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp"
+  }[file.type];
+
+  const fileName =
+    currentUser.id + "/" +
+    (crypto.randomUUID?.() || Date.now()) +
+    "." + extension;
+
+  try {
+    showToast("Uploading profile photo...");
+
+    const { error: uploadError } = await db.storage
+      .from("profile-photos")
+      .upload(fileName, file, {
+        contentType: file.type,
+        upsert: false
+      });
+
+    if (uploadError) throw uploadError;
+
+    const { data } = db.storage
+      .from("profile-photos")
+      .getPublicUrl(fileName);
+
+    const photoUrl = data?.publicUrl;
+
+    if (!photoUrl) {
+      throw new Error("Could not create photo URL.");
+    }
+
+    const { error: updateError } = await db
+      .from("profiles")
+      .upsert({
+        id: currentUser.id,
+        avatar_url: photoUrl
+      }, { onConflict: "id" });
+
+    if (updateError) throw updateError;
+
+    applyProfilePhoto(photoUrl);
+
+    showToast("Profile photo updated.");
+
+  } catch (error) {
+    console.error("Photo upload:", error);
+    showToast(error.message || "Photo upload failed.");
+  } finally {
+    event.target.value = "";
+  }
+}
+
+// 5. PRIVACY SETTINGS
+async function loadPrivacySettings() {
+  if (!currentUser || !db) return;
+
+  try {
+    const { data, error } = await db
+      .from("profiles")
+      .select("profile_visibility, show_online")
+      .eq("id", currentUser.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if ($("profileVisibility")) {
+      $("profileVisibility").value =
+        data?.profile_visibility || "public";
+    }
+
+    if ($("showOnlineStatus")) {
+      $("showOnlineStatus").checked =
+        data?.show_online ?? true;
+    }
+
+  } catch (error) {
+    console.error("Privacy settings:", error);
+  }
+}
+
+async function savePrivacySettings() {
+  if (!currentUser || !db) {
+    showToast("Please sign in first.");
+    return;
+  }
+
+  const visibility = $("profileVisibility")?.value || "public";
+  const showOnline = $("showOnlineStatus")?.checked ?? true;
+
+  if (!["public", "contacts", "private"].includes(visibility)) {
+    showToast("Invalid privacy setting.");
+    return;
+  }
+
+  try {
+    const { error } = await db
+      .from("profiles")
+      .upsert({
+        id: currentUser.id,
+        profile_visibility: visibility,
+        show_online: showOnline
+      }, { onConflict: "id" });
+
+    if (error) throw error;
+
+    closeModal("privacyModal");
+    showToast("Privacy settings saved.");
+
+  } catch (error) {
+    console.error("Save privacy:", error);
+    showToast(error.message || "Could not save privacy settings.");
+  }
+}
+
+// 6. NOTIFICATIONS
+async function enableNotifications() {
+  if (!("Notification" in window)) {
+    showToast("Notifications are not supported by this browser.");
+    return;
+  }
+
+  try {
+    const permission = await Notification.requestPermission();
+
+    const status = $("notificationStatus");
+
+    if (permission === "granted") {
+      if (status) status.textContent = "Notifications enabled";
+      showToast("Notifications enabled.");
+    } else if (permission === "denied") {
+      if (status) status.textContent = "Notifications blocked in browser settings";
+      showToast("Notifications are blocked by your browser.");
+    } else {
+      if (status) status.textContent = "Notifications not enabled";
+      showToast("Notification permission was not granted.");
+    }
+
+  } catch (error) {
+    console.error("Notifications:", error);
+    showToast("Could not enable notifications.");
+  }
+}
+
+function notifyPulseChat(title, body) {
+  if (!("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  if (!document.hidden) return;
+
+  try {
+    new Notification(title, {
+      body: body || "You have a new message.",
+      icon: "./icon-192.png"
+    });
+  } catch (error) {
+    console.warn("Notification error:", error);
+  }
+}
+
+// Add notifications to the existing PeerJS message handler.
+const pulseOriginalReceivePeerMessage = receivePeerMessage;
+
+receivePeerMessage = function(peerId, data) {
+  const contact = contacts.find(item => item.peerId === peerId);
+
+  if (contact && isContactBlocked(contact)) {
+    showToast("Message ignored: this contact is blocked.");
+    return;
+  }
+
+  pulseOriginalReceivePeerMessage(peerId, data);
+
+  if (contact && currentContact?.peerId !== peerId) {
+    notifyPulseChat(
+      "New PulseChat message",
+      "You received a new message."
+    );
+  }
+};
+
+// 7. CHAT MESSAGE SEARCH
+function toggleMessageSearch() {
+  const bar = $("messageSearchBar");
+  if (!bar) {
+    showToast("Search bar is not available.");
+    return;
+  }
+
+  bar.classList.toggle("hidden");
+
+  if (!bar.classList.contains("hidden")) {
+    $("messageSearchInput")?.focus();
+  } else {
+    clearMessageSearch();
+  }
+}
+
+function searchMessages() {
+  const query =
+    $("messageSearchInput")?.value.trim().toLowerCase() || "";
+
+  const feed = $("messagesFeed");
+  if (!feed) return;
+
+  feed.querySelectorAll(".message").forEach(message => {
+    const text = message.textContent.toLowerCase();
+    message.style.display = text.includes(query) ? "" : "none";
+  });
+}
+
+function clearMessageSearch() {
+  const input = $("messageSearchInput");
+  if (input) input.value = "";
+
+  searchMessages();
+}
+
+// Add a search button to the chat header if one does not exist.
+function addChatSearchButton() {
+  const header = $("chatTopbar");
+  if (!header || $("pulseSearchButton")) return;
+
+  const actions = header.querySelector(".chat-actions") || header;
+
+  const button = document.createElement("button");
+  button.id = "pulseSearchButton";
+  button.type = "button";
+  button.textContent = "Search";
+  button.title = "Search messages";
+  button.addEventListener("click", toggleMessageSearch);
+
+  actions.appendChild(button);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  addChatSearchButton();
+
+  const searchInput = $("messageSearchInput");
+  if (searchInput) {
+    searchInput.addEventListener("input", searchMessages);
+  }
+});
+
+// Re-apply search after opening a conversation.
+const pulseOriginalOpenChat = openChat;
+
+openChat = function(contact) {
+  pulseOriginalOpenChat(contact);
+  clearMessageSearch();
+};
+
+// 8. BLOCK CURRENT CONTACT
+async function blockCurrentContact() {
+  if (!currentUser || !currentContact) {
+    showToast("Select a contact first.");
+    return;
+  }
+
+  const contact = currentContact;
+
+  if (isContactBlocked(contact)) {
+    showToast("This contact is already blocked.");
+    return;
+  }
+
+  try {
+    // Save a local block for this device.
+    const blocked = getLocalBlockedUsers();
+
+    if (!blocked.includes(contact.peerId)) {
+      blocked.push(contact.peerId);
+    }
+
+    if (contact.userId && !blocked.includes(contact.userId)) {
+      blocked.push(contact.userId);
+    }
+
+    saveLocalBlockedUsers(blocked);
+
+    // Save a cloud block when the contact has a PulseChat user ID.
+    if (contact.userId && db) {
+      const { error } = await db
+        .from("user_blocks")
+        .upsert({
+          owner_id: currentUser.id,
+          blocked_id: contact.userId
+        }, { onConflict: "owner_id,blocked_id" });
+
+      if (error) {
+        console.error("Cloud block:", error);
+        showToast("Blocked on this device, but cloud block failed.");
+      } else {
+        showToast("Contact blocked.");
+      }
+    } else {
+      showToast("Contact blocked on this device.");
+    }
+
+    const connectionList =
+      peer?.connections?.[contact.peerId] || [];
+
+    connectionList.forEach(connection => {
+      try { connection.close(); } catch {}
+    });
+
+    closeModal("contactInfoModal");
+    renderContacts();
+
+  } catch (error) {
+    console.error("Block contact:", error);
+    showToast("Could not block this contact.");
+  }
+}
+
+// 9. BLOCKED USERS LIST
+async function openBlockedUsers() {
+  const container = $("blockedUsersList");
+
+  if (!container) {
+    showToast("Blocked users panel is unavailable.");
+    return;
+  }
+
+  container.replaceChildren();
+
+  const localBlocked = getLocalBlockedUsers();
+  let cloudBlocked = [];
+
+  if (currentUser && db) {
+    try {
+      const { data, error } = await db
+        .from("user_blocks")
+        .select("blocked_id, created_at")
+        .eq("owner_id", currentUser.id);
+
+      if (error) throw error;
+
+      cloudBlocked = (data || []).map(item => item.blocked_id);
+
+    } catch (error) {
+      console.error("Blocked users:", error);
+      showToast("Could not load cloud blocked users.");
+    }
+  }
+
+  const allBlocked = [...new Set([...localBlocked, ...cloudBlocked])];
+
+  if (!allBlocked.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "You have no blocked users.";
+    container.appendChild(empty);
+    openModal("blockedUsersModal");
+    return;
+  }
+
+  for (const id of allBlocked) {
+    let name = "Blocked user";
+
+    const contact = contacts.find(item =>
+      item.peerId === id || item.userId === id
+    );
+
+    if (contact?.name) name = contact.name;
+
+    if (currentUser && db && id !== contact?.peerId) {
+      try {
+        const { data } = await db
+          .from("profiles")
+          .select("display_name, username")
+          .eq("id", id)
+          .maybeSingle();
+
+        if (data?.display_name) name = data.display_name;
+        else if (data?.username) name = "@" + data.username;
+      } catch {
+        // Keep the fallback name.
+      }
+    }
+
+    const row = document.createElement("div");
+    row.className = "blocked-user-item";
+
+    const label = document.createElement("span");
+    label.textContent = name;
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Unblock";
+    button.addEventListener("click", () => unblockUser(id));
+
+    row.append(label, button);
+    container.appendChild(row);
+  }
+
+  openModal("blockedUsersModal");
+}
+
+// 10. UNBLOCK USER
+async function unblockUser(id) {
+  if (!id) return;
+
+  try {
+    const updated = getLocalBlockedUsers().filter(item => item !== id);
+    saveLocalBlockedUsers(updated);
+
+    if (currentUser && db) {
+      const { error } = await db
+        .from("user_blocks")
+        .delete()
+        .eq("owner_id", currentUser.id)
+        .eq("blocked_id", id);
+
+      if (error) {
+        console.error("Cloud unblock:", error);
+      }
+    }
+
+    showToast("User unblocked.");
+    openBlockedUsers();
+
+  } catch (error) {
+    console.error("Unblock:", error);
+    showToast("Could not unblock user.");
+  }
+}
+
+// 11. REPORT CONTACT
+function reportCurrentContact() {
+  if (!currentContact) {
+    showToast("Select a contact first.");
+    return;
+  }
+
+  closeModal("contactInfoModal");
+  openModal("reportModal");
+}
+
+// 12. SUBMIT REPORT
+async function submitUserReport() {
+  if (!currentUser || !db || !currentContact) {
+    showToast("Please sign in and select a contact.");
+    return;
+  }
+
+  if (!currentContact.userId) {
+    showToast("This contact is not linked to a PulseChat account. A report cannot be submitted.");
+    return;
+  }
+
+  if (currentContact.userId === currentUser.id) {
+    showToast("You cannot report your own account.");
+    return;
+  }
+
+  const reason = $("reportReason")?.value;
+  const details = $("reportDetails")?.value.trim() || "";
+
+  if (!reason) {
+    showToast("Please select a report reason.");
+    return;
+  }
+
+  try {
+    const { error } = await db
+      .from("user_reports")
+      .insert({
+        reporter_id: currentUser.id,
+        reported_id: currentContact.userId,
+        reason,
+        details
+      });
+
+    if (error) throw error;
+
+    if ($("reportDetails")) $("reportDetails").value = "";
+
+    closeModal("reportModal");
+    showToast("Report submitted.");
+
+  } catch (error) {
+    console.error("Submit report:", error);
+    showToast(error.message || "Could not submit report.");
+  }
+}
+
+// 13. BLOCK CHECK BEFORE SENDING
+const pulseOriginalSendTextMessage = sendTextMessage;
+
+sendTextMessage = async function() {
+  if (currentContact && isContactBlocked(currentContact)) {
+    showToast("You cannot message a blocked contact.");
+    return;
+  }
+
+  return pulseOriginalSendTextMessage();
+};
+
+// 14. BLOCK CHECK BEFORE SENDING FILES
+const pulseOriginalSendMediaFile = sendMediaFile;
+
+sendMediaFile = function(file, type) {
+  if (currentContact && isContactBlocked(currentContact)) {
+    showToast("You cannot send files to a blocked contact.");
+    return;
+  }
+
+  return pulseOriginalSendMediaFile(file, type);
+};
+
+// 15. BLOCK CHECK BEFORE CALLING
+const pulseOriginalStartCall = startCall;
+
+startCall = async function(video = false) {
+  if (currentContact && isContactBlocked(currentContact)) {
+    showToast("You cannot call a blocked contact.");
+    return;
+  }
+
+  return pulseOriginalStartCall(video);
+};
+
+// 16. CONNECT NEW HTML BUTTONS
+Object.assign(window, {
+  uploadProfilePhoto,
+  enableNotifications,
+  toggleMessageSearch,
+  searchMessages,
+  clearMessageSearch,
+  savePrivacySettings,
+  blockCurrentContact,
+  openBlockedUsers,
+  unblockUser,
+  reportCurrentContact,
+  submitUserReport
+});
+
+console.log("PulseChat new features loaded.");
